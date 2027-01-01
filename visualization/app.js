@@ -302,7 +302,8 @@
   }
   function getMonth(i) {
     if (!monthsCache.has(i)) {
-      const promise = readJSON(`data/${manifest.months[i].id}.json`).then(items => {
+      const {id, url} = manifest.months[i];
+      const promise = readJSON(url ?? `data/${id}.json`).then(items => {
         if (!items.length) throw new Error('Empty month in archive');
         return items;
       }).catch(error => { monthsCache.delete(i); throw error; });
