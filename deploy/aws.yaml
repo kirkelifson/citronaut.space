@@ -1,0 +1,185 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Public replay from private S3 through CloudFront. Deploy in us-east-1.
+
+Parameters:
+  SiteDomain:
+    Type: String
+    Default: ''
+    AllowedPattern: '(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*|'
+    Description: Optional hostname (leave blank to use the CloudFront hostname).
+  CertificateArn:
+    Type: String
+    Default: ''
+    AllowedPattern: 'arn:aws:acm:us-east-1:[0-9]{12}:certificate/[a-f0-9-]{36}|'
+    Description: Issued ACM certificate in us-east-1 that covers SiteDomain.
+
+Rules:
+  ProvideDomainAndCertificateTogether:
+    Assertions:
+      - Assert: !Or
+          - !And
+            - !Equals [!Ref SiteDomain, '']
+            - !Equals [!Ref CertificateArn, '']
+          - !And
+            - !Not [!Equals [!Ref SiteDomain, '']]
+            - !Not [!Equals [!Ref CertificateArn, '']]
+        AssertDescription: Supply both SiteDomain and CertificateArn, or neither.
+
+Conditions:
+  HasDomain: !Not [!Equals [!Ref SiteDomain, '']]
+
+Resources:
+  ReplayBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireNoncurrentVersions
+            Status: Enabled
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 30
+          - Id: AbortIncompleteUploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+
+  ReplayOriginAccess:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub '${AWS::StackName}-replay-s3'
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  ReplayWebAcl:
+    Type: AWS::WAFv2::WebACL
+    Properties:
+      Name: !Sub '${AWS::StackName}-replay'
+      Scope: CLOUDFRONT
+      DefaultAction:
+        Allow: {}
+      VisibilityConfig:
+        CloudWatchMetricsEnabled: false
+        MetricName: Replay
+        SampledRequestsEnabled: false
+      Rules:
+        - Name: AmazonIpReputation
+          Priority: 0
+          OverrideAction:
+            None: {}
+          Statement:
+            ManagedRuleGroupStatement:
+              VendorName: AWS
+              Name: AWSManagedRulesAmazonIpReputationList
+          VisibilityConfig:
+            CloudWatchMetricsEnabled: false
+            MetricName: AmazonIpReputation
+            SampledRequestsEnabled: false
+
+  ReplayDistribution:
+    Type: AWS::CloudFront::Distribution
+    Metadata:
+      cfn-lint:
+        config:
+          # The empty certificate ARN is only valid in the other Fn::If branch.
+          ignore_checks: [W1030]
+    Properties:
+      DistributionConfig:
+        Comment: !Sub '${AWS::StackName} parking and sports replay'
+        Enabled: true
+        DefaultRootObject: index.html
+        HttpVersion: http2and3
+        IPV6Enabled: true
+        WebACLId: !GetAtt ReplayWebAcl.Arn
+        Aliases: !If [HasDomain, [!Ref SiteDomain], !Ref 'AWS::NoValue']
+        ViewerCertificate: !If
+          - HasDomain
+          - AcmCertificateArn: !Ref CertificateArn
+            SslSupportMethod: sni-only
+            MinimumProtocolVersion: TLSv1.2_2021
+          - CloudFrontDefaultCertificate: true
+        Origins:
+          - Id: s3-replay
+            DomainName: !GetAtt ReplayBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt ReplayOriginAccess.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ''
+        DefaultCacheBehavior:
+          TargetOriginId: s3-replay
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD]
+          CachedMethods: [GET, HEAD]
+          Compress: true
+          # AWS managed CachingOptimized and SecurityHeadersPolicy.
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+          ResponseHeadersPolicyId: 67f7725c-6f97-4210-82d7-5512b31e9d03
+        CustomErrorResponses:
+          - ErrorCode: 403
+            ErrorCachingMinTTL: 0
+          - ErrorCode: 404
+            ErrorCachingMinTTL: 0
+
+  ReplayBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ReplayBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowThisCloudFrontDistribution
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub '${ReplayBucket.Arn}/*'
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${ReplayDistribution}'
+          - Sid: RequireTLS
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt ReplayBucket.Arn
+              - !Sub '${ReplayBucket.Arn}/*'
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+  ReplayPricingPlan:
+    Type: AWS::PricingPlanManager::Subscription
+    Properties:
+      PlanFamily: CloudFront
+      PlanTier: FREE
+      ResourceArns:
+        - !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${ReplayDistribution}'
+        - !GetAtt ReplayWebAcl.Arn
+
+Outputs:
+  BucketName:
+    Value: !Ref ReplayBucket
+  BucketOrigin:
+    Value: !GetAtt ReplayBucket.RegionalDomainName
+  CloudFrontDomain:
+    Value: !GetAtt ReplayDistribution.DomainName
+  DistributionId:
+    Value: !Ref ReplayDistribution
+  PricingPlanArn:
+    Value: !Ref ReplayPricingPlan
