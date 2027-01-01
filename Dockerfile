@@ -11,6 +11,17 @@ RUN mkdir data state basketball-state
 USER 101
 EXPOSE 8080
 
+FROM python:3.15-slim AS baseball
+WORKDIR /opt/replay
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends poppler-utils curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir /state && chown 10001:10001 /state
+COPY visualization/sync_baseball.py visualization/baseball-worker.py ./
+COPY --chmod=0644 visualization/baseball-games.json ./baseball-games.seed.json
+USER 10001:10001
+CMD ["python", "-u", "baseball-worker.py"]
+
 FROM python:3.15-slim AS football
 WORKDIR /opt/replay
 RUN mkdir /state && chown 10001:10001 /state

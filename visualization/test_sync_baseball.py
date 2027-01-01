@@ -10,6 +10,13 @@ import sync_baseball as baseball
 
 
 class ArchiveTests(unittest.TestCase):
+    def test_season_window_keeps_the_live_season_selectable_only_in_season(self):
+        self.assertEqual(baseball.latest_season(date(2027, 1, 15)), 2026)
+        self.assertEqual(baseball.latest_season(date(2027, 2, 1)), 2027)
+        self.assertEqual(baseball.latest_season(date(2027, 6, 30)), 2027)
+        self.assertEqual(baseball.latest_season(date(2027, 7, 1)), 2027)
+        self.assertEqual(baseball.latest_season(date(2027, 10, 15)), 2027)
+
     def test_single_season_import_preserves_other_archived_seasons(self):
         with TemporaryDirectory() as root:
             out = Path(root) / 'games.json'

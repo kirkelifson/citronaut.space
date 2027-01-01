@@ -354,6 +354,13 @@ def verify_home_totals(html, year, rows):
         raise ValueError(f'{year}: park finals total {actual} but UCF lists home record {record!r}')
 
 
+def latest_season(today):
+    """Newest selectable season: the live one February–June, else the last finished one."""
+    if 2 <= today.month <= 6:
+        return today.year
+    return today.year - (today.month < 7)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__,
                                      epilog='Requires Poppler pdftotext and curl (for live ESPN requests).')
@@ -364,11 +371,11 @@ def main(argv=None):
     parser.add_argument('--offline', action='store_true', help='rebuild from an already downloaded source cache')
     args = parser.parse_args(argv)
     today = datetime.now(ORLANDO).date()
-    latest = today.year - (today.month < 7)
+    latest = latest_season(today)
     first = args.from_year if args.from_year is not None else (args.through_year or latest)
     last = args.through_year if args.through_year is not None else first
     if not FIRST_YEAR <= first <= last <= latest:
-        parser.error(f'choose a completed season range within {FIRST_YEAR}–{latest}')
+        parser.error(f'choose a season range within {FIRST_YEAR}–{latest}')
     if not which('pdftotext'):
         parser.error('pdftotext (Poppler) is required')
     if not args.offline and not which('curl'):
